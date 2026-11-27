@@ -1,6 +1,11 @@
 import express from 'express';
 import { createServer } from 'node:http';
 import { config } from './config.js';
+import { getDb } from './db.js';
+import { getRedis } from './redis.js';
+import { graderRouter } from './routes/grader.js';
+import { webhooksRouter } from './routes/webhooks.js';
+import { startOutboxWorker } from './services/outbox.js';
 
 const app = express();
 
@@ -8,10 +13,25 @@ app.get('/healthz', (_req, res) => {
   res.json({ ok: true });
 });
 
-// Everything else is yours.
+// Mount webhook route BEFORE global express.json() so it receives the exact raw body for HMAC verification.
+app.use('/webhooks', webhooksRouter);
 
-// A plain http server, so you can attach WebSockets to it.
+app.use(express.json({ limit: '1mb' }));
+app.use('/__grader', graderRouter);
+
 const server = createServer(app);
-server.listen(config.port, () => {
-  console.log(`server on http://localhost:${config.port}`);
+
+async function main(): Promise<void> {
+  await getDb();
+  getRedis();
+  startOutboxWorker();
+
+  server.listen(config.port, () => {
+    console.log(`server on http://localhost:${config.port}`);
+  });
+}
+
+main().catch((err) => {
+  console.error('fatal startup error:', err);
+  process.exit(1);
 });
