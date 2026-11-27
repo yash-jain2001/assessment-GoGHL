@@ -11,7 +11,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': server,
-      '/auth': server,
+      '/auth': { target: server, xfwd: true },
       '/healthz': server,
       '/ws': { target: server, ws: true },
     },
