@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type ConversationSummary, type MeResponse, type ThreadMessage } from './api';
+import {
+  decryptNote,
+  encryptNoteForMembers,
+  getOrCreateAgentKeys,
+  type AgentKeyBundle,
+} from './crypto';
+
+interface DecryptedNote {
+  id: string;
+  authorSub: string;
+  text: string;
+  createdAt: string;
+}
 
 interface WsFrame {
   seq: number;
@@ -38,9 +51,18 @@ export function App() {
   const [wsState, setWsState] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
   const [error, setError] = useState<string | null>(null);
 
+  const [agentKeys, setAgentKeys] = useState<AgentKeyBundle | null>(null);
+  const [notes, setNotes] = useState<DecryptedNote[]>([]);
+  const [noteText, setNoteText] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+
   const lastSeqRef = useRef<number | null>(null);
   const selectedContactRef = useRef<string | null>(null);
   selectedContactRef.current = selectedContact;
+  const agentKeysRef = useRef<AgentKeyBundle | null>(null);
+  agentKeysRef.current = agentKeys;
+  const meRef = useRef<MeResponse | null | undefined>(undefined);
+  meRef.current = me;
 
   useEffect(() => {
     api
@@ -96,9 +118,48 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!workspace || !selectedContact) return;
+    if (!me || !workspace) return;
+    getOrCreateAgentKeys(me.sub)
+      .then(async (bundle) => {
+        setAgentKeys(bundle);
+        await api.uploadPublicKey(workspace, bundle.publicKeyJwk);
+      })
+      .catch(() => {});
+  }, [me, workspace]);
+
+  const loadNotes = useCallback(async (ws: string, contact: string, sub: string, bundle: AgentKeyBundle | null) => {
+    if (!bundle) return;
+    try {
+      const res = await api.getNotes(ws, contact);
+      const decrypted = await Promise.all(
+        res.notes.map(async (n) => {
+          const text = await decryptNote(n, sub, bundle.privateKey);
+          return {
+            id: n.id,
+            authorSub: n.authorSub,
+            text: text ?? '[Encrypted note — unreadable with this browser key]',
+            createdAt: n.createdAt,
+          };
+        })
+      );
+      setNotes(decrypted);
+    } catch {
+      // keep existing notes on transient error
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!workspace || !selectedContact) {
+      setNotes([]);
+      return;
+    }
     void loadThread(workspace, selectedContact);
   }, [workspace, selectedContact, loadThread]);
+
+  useEffect(() => {
+    if (!workspace || !selectedContact || !me || !agentKeys) return;
+    void loadNotes(workspace, selectedContact, me.sub, agentKeys);
+  }, [workspace, selectedContact, me, agentKeys, loadNotes]);
 
   // Real-time WebSocket connection with automatic reconnect & ?after=seq replay
   useEffect(() => {
@@ -199,6 +260,10 @@ export function App() {
                 : prev
             );
           }
+        } else if (frame.type === 'note.created' && frame.contact) {
+          if (selectedContactRef.current === frame.contact && meRef.current && agentKeysRef.current) {
+            void loadNotes(workspace, frame.contact, meRef.current.sub, agentKeysRef.current);
+          }
         }
       };
 
@@ -282,6 +347,29 @@ export function App() {
       setReplyText(text);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleAddNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workspace || !selectedContact || !me || !agentKeys) return;
+    const text = noteText.trim();
+    if (!text) return;
+
+    setSavingNote(true);
+    try {
+      const { keys } = await api.getWorkspacePublicKeys(workspace);
+      const recipients = keys.some((k) => k.sub === me.sub)
+        ? keys
+        : [...keys, { sub: me.sub, publicKeyJwk: agentKeys.publicKeyJwk }];
+      const payload = await encryptNoteForMembers(text, recipients);
+      await api.createNote(workspace, selectedContact, payload);
+      setNoteText('');
+      await loadNotes(workspace, selectedContact, me.sub, agentKeys);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save encrypted note');
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -494,6 +582,36 @@ export function App() {
                     </div>
                   ))
                 )}
+              </div>
+
+              <div className="notes-panel">
+                <div className="notes-header">
+                  <span>Private Team Notes (E2EE)</span>
+                  <span>{notes.length} note(s)</span>
+                </div>
+                {notes.length > 0 ? (
+                  <div className="notes-list">
+                    {notes.map((n) => (
+                      <div key={n.id} className="note-item">
+                        <div className="note-meta">
+                          {n.authorSub} · {formatTime(n.createdAt)}
+                        </div>
+                        <div>{n.text}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                <form className="note-form" onSubmit={handleAddNote}>
+                  <input
+                    type="text"
+                    placeholder="Add encrypted internal note (agents only)…"
+                    value={noteText}
+                    onChange={(e) => setNoteText(e.target.value)}
+                  />
+                  <button className="btn" type="submit" disabled={savingNote || !noteText.trim() || !agentKeys}>
+                    {savingNote ? 'Encrypting…' : 'Add note'}
+                  </button>
+                </form>
               </div>
 
               <form className="composer" onSubmit={handleSendReply}>

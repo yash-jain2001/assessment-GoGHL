@@ -25,6 +25,7 @@ graderRouter.post('/reset', async (_req, res) => {
     db.collection('outbound_messages').deleteMany({}),
     db.collection('ws_events').deleteMany({}),
     db.collection('notes').deleteMany({}),
+    db.collection('agent_keys').deleteMany({}),
   ]);
   resetIndexCache();
 

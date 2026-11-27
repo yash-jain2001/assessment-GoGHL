@@ -28,6 +28,15 @@ export interface ThreadMessage {
   at: string;
 }
 
+export interface EncryptedNoteDto {
+  id: string;
+  authorSub: string;
+  iv: string;
+  ciphertext: string;
+  wrappedKeys: Record<string, string>;
+  createdAt: string;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'include',
@@ -75,5 +84,27 @@ export const api = {
     requestJson<{ ok: boolean; client_ref: string; status: 'queued' }>(
       `/api/conversations/${encodeURIComponent(contact)}/reply`,
       { method: 'POST', body: JSON.stringify({ workspace, text, client_ref: clientRef }) }
+    ),
+  uploadPublicKey: (workspace: string, publicKeyJwk: JsonWebKey) =>
+    requestJson<{ ok: boolean }>('/api/keys/public', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, publicKeyJwk }),
+    }),
+  getWorkspacePublicKeys: (workspace: string) =>
+    requestJson<{ keys: Array<{ sub: string; publicKeyJwk: JsonWebKey }> }>(
+      `/api/keys/public?workspace=${encodeURIComponent(workspace)}`
+    ),
+  getNotes: (workspace: string, contact: string) =>
+    requestJson<{ notes: EncryptedNoteDto[] }>(
+      `/api/conversations/${encodeURIComponent(contact)}/notes?workspace=${encodeURIComponent(workspace)}`
+    ),
+  createNote: (
+    workspace: string,
+    contact: string,
+    payload: { iv: string; ciphertext: string; wrappedKeys: Record<string, string> }
+  ) =>
+    requestJson<{ note: EncryptedNoteDto }>(
+      `/api/conversations/${encodeURIComponent(contact)}/notes`,
+      { method: 'POST', body: JSON.stringify({ workspace, ...payload }) }
     ),
 };

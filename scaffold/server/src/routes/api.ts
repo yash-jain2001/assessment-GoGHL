@@ -239,3 +239,129 @@ apiRouter.post('/conversations/:contact/reply', requireWorkspaceMember, async (r
 
   res.status(202).json({ ok: true, client_ref: clientRef, status: 'queued' });
 });
+
+apiRouter.post('/keys/public', requireWorkspaceMember, async (req: AuthenticatedRequest, res) => {
+  const workspace = String(req.body?.workspace || req.query.workspace || '');
+  const jwk = req.body?.publicKeyJwk as Record<string, unknown> | undefined;
+  if (
+    !jwk ||
+    typeof jwk !== 'object' ||
+    jwk.kty !== 'RSA' ||
+    typeof jwk.n !== 'string' ||
+    typeof jwk.e !== 'string' ||
+    'd' in jwk ||
+    'p' in jwk ||
+    'q' in jwk
+  ) {
+    return res.status(400).json({ error: 'invalid RSA public JWK' });
+  }
+
+  const db = await getDb();
+  await db.collection('agent_keys').updateOne(
+    { workspace, sub: req.user!.sub },
+    {
+      $set: {
+        workspace,
+        sub: req.user!.sub,
+        publicKeyJwk: { kty: 'RSA', alg: 'RSA-OAEP-256', ext: true, key_ops: ['encrypt'], n: jwk.n, e: jwk.e },
+        updatedAt: new Date(),
+      },
+    },
+    { upsert: true }
+  );
+
+  res.json({ ok: true });
+});
+
+apiRouter.get('/keys/public', requireWorkspaceMember, async (req: AuthenticatedRequest, res) => {
+  const workspace = String(req.query.workspace);
+  const db = await getDb();
+  const keys = await db
+    .collection<{ sub: string; publicKeyJwk: Record<string, unknown> }>('agent_keys')
+    .find({ workspace })
+    .project({ _id: 0, sub: 1, publicKeyJwk: 1 })
+    .toArray();
+  res.json({ keys });
+});
+
+apiRouter.get('/conversations/:contact/notes', requireWorkspaceMember, async (req: AuthenticatedRequest, res) => {
+  const workspace = String(req.query.workspace);
+  const contact = decodeURIComponent(String(req.params.contact));
+  const db = await getDb();
+
+  const notes = await db
+    .collection<{
+      _id: unknown;
+      workspace: string;
+      contact: string;
+      authorSub: string;
+      iv: string;
+      ciphertext: string;
+      wrappedKeys: Record<string, string>;
+      createdAt: Date;
+    }>('notes')
+    .find({ workspace, contact })
+    .sort({ createdAt: 1 })
+    .toArray();
+
+  res.json({
+    notes: notes.map((n) => ({
+      id: String(n._id),
+      authorSub: n.authorSub,
+      iv: n.iv,
+      ciphertext: n.ciphertext,
+      wrappedKeys: n.wrappedKeys,
+      createdAt: n.createdAt.toISOString(),
+    })),
+  });
+});
+
+apiRouter.post('/conversations/:contact/notes', requireWorkspaceMember, async (req: AuthenticatedRequest, res) => {
+  const workspace = String(req.body?.workspace || req.query.workspace || '');
+  const contact = decodeURIComponent(String(req.params.contact));
+  const iv = typeof req.body?.iv === 'string' ? req.body.iv : '';
+  const ciphertext = typeof req.body?.ciphertext === 'string' ? req.body.ciphertext : '';
+  const wrappedKeys =
+    req.body?.wrappedKeys && typeof req.body.wrappedKeys === 'object' && !Array.isArray(req.body.wrappedKeys)
+      ? (req.body.wrappedKeys as Record<string, unknown>)
+      : null;
+
+  if (!iv || !ciphertext || !wrappedKeys) {
+    return res.status(400).json({ error: 'iv, ciphertext, and wrappedKeys are required' });
+  }
+
+  const sanitizedWrapped: Record<string, string> = {};
+  for (const [k, v] of Object.entries(wrappedKeys)) {
+    if (typeof v === 'string') sanitizedWrapped[k] = v;
+  }
+
+  const db = await getDb();
+  const createdAt = new Date();
+  const insertRes = await db.collection('notes').insertOne({
+    workspace,
+    contact,
+    authorSub: req.user!.sub,
+    iv,
+    ciphertext,
+    wrappedKeys: sanitizedWrapped,
+    createdAt,
+  });
+
+  await publishWorkspaceEvent(workspace, {
+    type: 'note.created',
+    contact,
+    message_id: String(insertRes.insertedId),
+    occurred_at: createdAt.toISOString(),
+  });
+
+  res.status(201).json({
+    note: {
+      id: String(insertRes.insertedId),
+      authorSub: req.user!.sub,
+      iv,
+      ciphertext,
+      wrappedKeys: sanitizedWrapped,
+      createdAt: createdAt.toISOString(),
+    },
+  });
+});

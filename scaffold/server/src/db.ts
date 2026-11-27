@@ -30,6 +30,7 @@ export async function ensureIndexes(db: Db): Promise<void> {
     db.collection('outbound_messages').createIndex({ sendState: 1, nextAttemptAt: 1, leaseExpiresAt: 1 }),
     db.collection('ws_events').createIndex({ workspace: 1, seq: 1 }, { unique: true }),
     db.collection('notes').createIndex({ workspace: 1, contact: 1, createdAt: 1 }),
+    db.collection('agent_keys').createIndex({ workspace: 1, sub: 1 }, { unique: true }),
   ]);
 }
 
