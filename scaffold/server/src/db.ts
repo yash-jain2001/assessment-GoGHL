@@ -36,3 +36,11 @@ export async function ensureIndexes(db: Db): Promise<void> {
 export function resetIndexCache(): void {
   indexesReady = undefined;
 }
+
+export async function closeDb(): Promise<void> {
+  if (client) {
+    await client.close();
+    client = undefined;
+    indexesReady = undefined;
+  }
+}

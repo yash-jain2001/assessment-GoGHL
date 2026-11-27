@@ -89,3 +89,14 @@ webhooksRouter.post(
     }
   }
 );
+
+webhooksRouter.use(
+  (
+    _err: unknown,
+    _req: express.Request,
+    res: express.Response,
+    _next: express.NextFunction
+  ) => {
+    return res.status(400).json({ error: 'malformed request' });
+  }
+);
